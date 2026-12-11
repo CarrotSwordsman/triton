@@ -877,3 +877,21 @@ tt.func @invalid_in_thread_reduction(%x: tensor<16xf32>) -> f32 {
   }) : (tensor<16xf32>) -> f32
   tt.return %r : f32
 }
+
+// -----
+
+tt.func @expand_dims_negative_axis(%x: tensor<2xf32>) -> tensor<2x1xf32> {
+  // expected-error @+2 {{axis must be in the range [0, 1], got -1}}
+  // expected-error @+1 {{op failed to infer returned types}}
+  %e = "tt.expand_dims"(%x) <{axis = -1 : i32}> : (tensor<2xf32>) -> tensor<2x1xf32>
+  tt.return %e : tensor<2x1xf32>
+}
+
+// -----
+
+tt.func @expand_dims_axis_out_of_range(%x: tensor<2xf32>) -> tensor<2x1xf32> {
+  // expected-error @+2 {{axis must be in the range [0, 1], got 100}}
+  // expected-error @+1 {{op failed to infer returned types}}
+  %e = "tt.expand_dims"(%x) <{axis = 100 : i32}> : (tensor<2xf32>) -> tensor<2x1xf32>
+  tt.return %e : tensor<2x1xf32>
+}

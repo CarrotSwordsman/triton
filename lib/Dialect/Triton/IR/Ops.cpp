@@ -1015,6 +1015,9 @@ LogicalResult ExpandDimsOp::inferReturnTypes(
   auto retShape = argTy.getShape().vec();
   Properties *prop = properties.as<Properties *>();
   int axis = prop->axis.getInt();
+  if (axis < 0 || axis > argTy.getRank())
+    return emitOptionalError(loc, "axis must be in the range [0, ",
+                             argTy.getRank(), "], got ", axis);
   retShape.insert(retShape.begin() + axis, 1);
   // infer encoding
   Attribute argEncoding = argTy.getEncoding();
