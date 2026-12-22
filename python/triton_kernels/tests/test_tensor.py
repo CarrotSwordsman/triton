@@ -16,6 +16,7 @@ from triton_kernels.tensor import (
     convert_layout,
     dtype_to_torch_dtype,
     empty,
+    is_tma_compliant,
     make_ragged_tensor_metadata,
     make_ragged_tensor_metadata_torch,
     remap_ragged_tensor_metadata,
@@ -174,6 +175,50 @@ def test_scale_layout_symbolic_storage_shape(layout, expected):
     m, n = sympy.symbols("m n", integer=True, nonnegative=True)
     shape = layout.storage_shape([m, n], False)
     assert [sympy.sympify(dim).subs({m: 9, n: 33}) for dim in shape] == expected
+
+
+@pytest.mark.parametrize("offsets", [(0, 0, 0), (8, 8, 8), (1, 0, 0), (0, 1, 0), (0, 0, 1)],
+                         ids=["aligned", "aligned_slice", "misaligned_a", "misaligned_b", "misaligned_c"])
+def test_is_tma_compliant_view_alignment(device, offsets):
+    if torch.device(device).type != "cuda" or torch.version.hip is not None or not torch.cuda.is_available():
+        pytest.skip("Requires NVIDIA CUDA")
+    if torch.cuda.get_device_capability(device)[0] < 9 or not torch.cuda.is_bf16_supported():
+        pytest.skip("Requires Hopper or newer with BF16 support")
+
+    from triton_kernels.matmul import matmul
+
+    def checked_view(reference, start):
+        rows, cols = reference.shape
+        data = torch.empty((rows, cols + 8), dtype=torch.bfloat16, device=device)
+        assert data.is_cuda and data.data_ptr() % 16 == 0
+        view = data[:, start:start + cols]
+        assert view.stride() == (cols + 8, 1)
+        assert view.data_ptr() == data.data_ptr() + start * data.element_size()
+        aligned = start in (0, 8)
+        assert (view.data_ptr() % 16 == 0) == aligned
+        view.copy_(reference)
+        torch.testing.assert_close(view.cpu(), reference, rtol=0, atol=0)
+        assert is_tma_compliant(wrap_torch_tensor(view)) == aligned
+        return view
+
+    # 288 output tiles (128 x 256) meet the persistent TMA threshold on Hopper.
+    # Integer dot products in [-64, 64] are exact in both FP32 and BF16.
+    m, n, k = 3072, 3072, 64
+    rng = torch.Generator(device="cpu").manual_seed(13357)
+    a_ref = torch.randint(-1, 2, (m, k), generator=rng, device="cpu", dtype=torch.bfloat16)
+    b_ref = torch.randint(-1, 2, (k, n), generator=rng, device="cpu", dtype=torch.bfloat16)
+    c_ref = torch.full((m, n), 128, device="cpu", dtype=torch.bfloat16)
+    expected = a_ref.float() @ b_ref.float()
+
+    a = checked_view(a_ref, offsets[0])
+    b = checked_view(b_ref, offsets[1])
+    c = checked_view(c_ref, offsets[2])
+    supplied = c.view_as(c)
+    result = matmul(a, b, None, c=c)
+    assert result.is_cuda and result.dtype == torch.bfloat16
+    assert result.data_ptr() == c.data_ptr() == supplied.data_ptr()
+    torch.testing.assert_close(result.cpu().float(), expected, rtol=0, atol=0)
+    torch.testing.assert_close(supplied.cpu().float(), expected, rtol=0, atol=0)
 
 
 def test_ragged_layout_storage_shape():

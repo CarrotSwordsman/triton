@@ -107,6 +107,10 @@ def is_tma_compliant(tensor):
     # TMAs only exist for 2D, 3D, 5D inputs
     if len(storage.data.shape) not in [2, 3, 5]:
         return False
+    # Match TensorDescriptor's base alignment check for concrete views.
+    data = storage.data
+    if not data.is_meta and type(data).__name__ not in ("FakeTensor", "FunctionalTensor") and data.data_ptr() % 16:
+        return False
     # TMAs need at most one stride equal to 1
     # and all other strides divisble by 16
     strides = list(storage.data.stride())
